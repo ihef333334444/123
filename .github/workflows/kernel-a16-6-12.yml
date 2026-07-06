@@ -45,6 +45,14 @@ on:
           - "off"
           - "on"
         default: "off"
+      artifact_upload_mode:
+        description: "构建产物上传模式"
+        required: true
+        type: choice
+        options:
+          - "仅上传 AnyKernel3.zip"
+          - "上传全部"
+        default: "仅上传 AnyKernel3.zip"
       droidspaces_ntsync:
         description: "启用 Droidspaces 容器 NTSync 支持（需启用 Droidspaces）"
         required: false
@@ -110,6 +118,10 @@ on:
         required: false
         type: string
         default: "off"
+      artifact_upload_mode:
+        required: false
+        type: string
+        default: "上传全部"
       droidspaces_ntsync:
         required: false
         type: boolean
@@ -121,22 +133,35 @@ on:
         default: false
 
 jobs:
+  # 1. 前置准备任务：读取、去重并解析 6.12.json
+  prepare-matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read and Parse 6.12.json Matrix
+        id: set-matrix
+        run: |
+          MATRIX_JSON=$(jq -c '
+            [
+              ( .entries | map({ sub_level: (.kernel | split(".") | .[2]), os_patch_level: .date }) | unique_by(.sub_level)[] ),
+              { sub_level: (.lts | split(".") | .[2]), os_patch_level: "lts" }
+            ]
+          ' ./data/android16/6.12.json)
+          
+          echo "matrix=${MATRIX_JSON}" >> $GITHUB_OUTPUT
+
+  # 2. 动态生成的内核编译主任务
   build-kernels-a16-6-12:
+    needs: prepare-matrix
     name: "6.12.${{ matrix.sub_level }}-${{ matrix.os_patch_level }}"
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - sub_level: "23"
-            os_patch_level: "2025-06"
-          - sub_level: "30"
-            os_patch_level: "2025-07"
-          - sub_level: "38"
-            os_patch_level: "2025-09"
-          - sub_level: "58"
-            os_patch_level: "2025-12"
-          # - sub_level: "X"
-          #   os_patch_level: "lts"
+        include: ${{ fromJson(needs['prepare-matrix'].outputs.matrix) }}
     uses: ./.github/workflows/build.yml
     secrets: inherit
     with:
@@ -155,8 +180,9 @@ jobs:
       enable_susfs: ${{ !inputs.cancel_susfs }}
       droidspaces: ${{ inputs.droidspaces || 'off' }}
       droidspaces_ntsync: ${{ inputs.droidspaces_ntsync || false }}
+      artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
 
-  # 仅在直接触发时运行，从 main.yml 调用时跳过
+  # 3. 仅在直接触发时运行，从 main.yml 调用时跳过
   get-ksu-manager:
     if: ${{ !inputs.called_from_main }}
     uses: ./.github/workflows/get-manager.yml
